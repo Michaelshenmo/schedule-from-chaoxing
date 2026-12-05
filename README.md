@@ -5,7 +5,7 @@
 <p>从超星学习通自动拉取课表，并写入独立的 Class Widgets 2 课表</p>
 
 [![星标](https://img.shields.io/github/stars/Michaelshenmo/schedule-from-chaoxing?style=for-the-badge&color=orange&label=%E6%98%9F%E6%A0%87)](https://github.com/Michaelshenmo/schedule-from-chaoxing)
-[![开源许可](https://img.shields.io/badge/license-MIT-blue.svg?label=%E5%BC%80%E6%BA%90%E8%AE%B8%E5%8F%AF%E8%AF%81&style=for-the-badge)](https://github.com/Michaelshenmo/schedule-from-chaoxing)
+[![开源许可](https://img.shields.io/badge/license-GPL--3.0-blue.svg?label=%E5%BC%80%E6%BA%90%E8%AE%B8%E5%8F%AF%E8%AF%81&style=for-the-badge)](https://github.com/Michaelshenmo/schedule-from-chaoxing)
 [![下载量](https://img.shields.io/github/downloads/Michaelshenmo/schedule-from-chaoxing/total.svg?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&color=green&style=for-the-badge)](https://github.com/Michaelshenmo/schedule-from-chaoxing)
 
 </div>
@@ -119,4 +119,4 @@ cw-plugin-pack
 
 ## 版权 / License
 
-本项目基于 MIT 协议开源，详情请参阅 [LICENSE](LICENSE) 文件。
+本项目基于 GNU General Public License v3.0 开源，详情请参阅 [LICENSE](LICENSE) 文件。
