@@ -12,6 +12,90 @@ FluentPage {
     property var mappingRules: []
     property string configNotice: ""
     property bool configNoticeError: false
+    property var timelineClasses: []
+    property var timelineGrades: []
+    property string timelineSelectedGrade: ""
+    property string timelineSelectedClassId: ""
+    property int timelineSetupStep: 1
+    property string timelineSetupError: ""
+
+    function timelineGradeName(item) {
+        var label = String(item.grade_format_name || "").trim()
+        if (label.length > 0) {
+            return label
+        }
+        var grade = String(item.class_grade === undefined ? "" : item.class_grade)
+        return grade.length > 0 && grade !== "0" ? "年级 " + grade : String(item.level_format_name || "其他")
+    }
+
+    function timelineClassesForGrade() {
+        var result = []
+        for (var i = 0; i < timelineClasses.length; i++) {
+            if (timelineGradeName(timelineClasses[i]) === timelineSelectedGrade) {
+                result.push(timelineClasses[i])
+            }
+        }
+        result.sort(function(a, b) {
+            var an = parseInt(a.class_name, 10)
+            var bn = parseInt(b.class_name, 10)
+            var aNumeric = !isNaN(an) && String(an) === String(a.class_name).trim()
+            var bNumeric = !isNaN(bn) && String(bn) === String(b.class_name).trim()
+            if (aNumeric && bNumeric) return an - bn
+            if (aNumeric) return -1
+            if (bNumeric) return 1
+            return String(a.class_format_name || a.class_name || "").localeCompare(String(b.class_format_name || b.class_name || ""))
+        })
+        return result
+    }
+
+    function fetchTimelineSetupClasses() {
+        if (!backend) return
+        timelineSetupError = ""
+        var response
+        try {
+            response = JSON.parse(backend.fetchTimelineClasses(timelineServerUrlField.text))
+        } catch (error) {
+            timelineSetupError = "解析班级数据失败：" + error
+            return
+        }
+        if (response.error) {
+            timelineSetupError = response.error
+            return
+        }
+        timelineClasses = response.classes || []
+        if (timelineClasses.length === 0) {
+            timelineSetupError = "服务器没有返回班级数据"
+            return
+        }
+        var grades = []
+        for (var i = 0; i < timelineClasses.length; i++) {
+            var grade = timelineGradeName(timelineClasses[i])
+            if (grades.indexOf(grade) < 0) grades.push(grade)
+        }
+        grades.sort(function(a, b) { return a.localeCompare(b) })
+        timelineGrades = grades
+        timelineGradeCombo.currentIndex = -1
+        timelineSelectedGrade = ""
+        timelineSelectedClassId = ""
+        timelineSetupStep = 2
+    }
+
+    function selectTimelineGrade(index) {
+        if (index < 0 || index >= timelineGrades.length) return
+        timelineSelectedGrade = timelineGrades[index]
+        timelineSelectedClassId = ""
+        timelineClassCombo.currentIndex = -1
+        timelineSetupError = ""
+        timelineSetupStep = 2
+    }
+
+    function selectTimelineClass(index) {
+        var options = timelineClassesForGrade()
+        if (index < 0 || index >= options.length) return
+        timelineSelectedClassId = String(options[index].id)
+        timelineSetupError = ""
+    }
+
     property string configDialogMode: "import"
     property string configDialogTitle: ""
     property var configDialogItems: []
@@ -533,7 +617,6 @@ FluentPage {
         timetableFileField.text = backend.timetableFile
         timetableUrlField.text = backend.timetableUrl
         timelineServerUrlField.text = backend.timelineServerUrl
-        deviceSnField.text = backend.deviceSn
         mappingRules = parseMappings(backend.scheduleMappings)
         notifyStartupSwitch.checked = backend.notifyStartup
         notifyScheduledSwitch.checked = backend.notifyScheduled
@@ -734,7 +817,8 @@ FluentPage {
                             icon.name: "ic_fluent_arrow_sync_20_regular"
                             highlighted: true
                             enabled: backend
-                                && (backend.credentialsConfigured || backend.timetableFile.length > 0 || backend.timetableUrl.length > 0)
+                                && (backend.credentialsConfigured || backend.timetableFile.length > 0 || backend.timetableUrl.length > 0
+                                    || (backend.syncTimeline && backend.timelineServerUrl.length > 0 && backend.timelineClassId.length > 0))
                                 && !backend.syncing
                                 && !backend.accountChecking
                                 && (backend.syncCourses || backend.syncTimeline)
@@ -935,38 +1019,25 @@ FluentPage {
             expanded: false
             icon.name: "ic_fluent_clock_20_regular"
             title: "时间线服务器"
-            description: "从自建服务器拉取节次时间；课程仍来自课表文件或超星"
+            description: backend && backend.timelineClassId
+                ? "已选择班级 ID：" + backend.timelineClassId
+                : "配置服务器地址并选择年级和班级"
 
             SettingItem {
-                title: "服务器地址"
-                description: "填写晋元学生平板终端集控系统服务器地址，插件会自动尝试时间线接口"
+                title: "服务器与班级"
+                description: "从公开班级列表选择班级作息"
 
-                TextField {
-                    id: timelineServerUrlField
-                    Layout.preferredWidth: 250
-                    placeholderText: "12.34.56.78:1234"
-                    selectByMouse: true
-                    onEditingFinished: {
-                        if (backend) {
-                            backend.setTimelineServerUrl(text)
-                        }
-                    }
-                }
-            }
-
-            SettingItem {
-                title: "设备 SN"
-                description: "用于向晋元学生平板终端集控系统认证设备；由学校提供"
-
-                TextField {
-                    id: deviceSnField
-                    Layout.preferredWidth: 250
-                    placeholderText: "请输入设备 SN"
-                    selectByMouse: true
-                    onEditingFinished: {
-                        if (backend) {
-                            backend.setDeviceSn(text)
-                        }
+                Button {
+                    text: "配置时间线服务器"
+                    highlighted: true
+                    enabled: backend && !backend.syncing
+                    onClicked: {
+                        page.timelineSetupError = ""
+                        page.timelineSetupStep = 1
+                        timelineServerUrlField.text = backend ? backend.timelineServerUrl : ""
+                        page.timelineSelectedGrade = ""
+                        page.timelineSelectedClassId = ""
+                        timelineSetupDialog.open()
                     }
                 }
             }
@@ -981,7 +1052,7 @@ FluentPage {
                 ? "定时自动同步已开启"
                 : backend && backend.autoSyncAllowed
                     ? "定时同步已关闭，仅保留启动同步和手动同步"
-                    : "自动同步未开启：需要先保存账号、选择课表文件或填写下载地址，并至少开启同步课程或同步时间线"
+                    : "自动同步未开启：需要先保存账号、选择课表文件/下载地址，或配置时间线服务器和班级，并开启相应同步项"
 
             SettingItem {
                 title: "同步课程"
@@ -2054,4 +2125,132 @@ FluentPage {
             wrapMode: Text.Wrap
         }
     }
+    Dialog {
+        id: timelineSetupDialog
+        title: "配置时间线服务器"
+        modal: true
+        width: 560
+        closePolicy: Popup.NoAutoClose
+
+        onRejected: page.timelineSetupError = ""
+
+        footer: DialogButtonBox {
+            Button {
+                Layout.fillWidth: true
+                text: page.timelineSetupStep === 1 ? "获取班级" : "保存"
+                highlighted: true
+                enabled: page.timelineSetupStep === 1
+                    ? backend && !backend.syncing && timelineServerUrlField.text.trim().length > 0
+                    : backend && !backend.syncing && page.timelineSelectedGrade.length > 0
+                        && page.timelineSelectedClassId.length > 0
+                onClicked: {
+                    if (page.timelineSetupStep === 1) {
+                        page.fetchTimelineSetupClasses()
+                    } else {
+                        var message = backend.setTimelineSelection(
+                            timelineServerUrlField.text,
+                            page.timelineSelectedClassId
+                        )
+                        page.configNotice = message
+                        page.configNoticeError = message.indexOf("失败") >= 0
+                        timelineSetupDialog.accept()
+                    }
+                }
+            }
+            Button {
+                Layout.fillWidth: true
+                text: page.timelineSetupStep === 2 ? "上一步" : "取消"
+                onClicked: {
+                    if (page.timelineSetupStep === 2) {
+                        page.timelineSetupStep = 1
+                        page.timelineSetupError = ""
+                    } else {
+                        timelineSetupDialog.reject()
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 10
+
+            Text {
+                Layout.fillWidth: true
+                text: page.timelineSetupStep === 1
+                    ? "第一步：填写时间线服务器地址，并获取服务器上的班级列表。"
+                    : "第二步：先选择年级，再选择该年级下的班级。共获取 "
+                        + page.timelineClasses.length + " 个班级。"
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                wrapMode: Text.Wrap
+            }
+
+            TextField {
+                id: timelineServerUrlField
+                Layout.fillWidth: true
+                visible: page.timelineSetupStep === 1
+                placeholderText: "请输入服务器地址，例如 http://host:端口"
+                selectByMouse: true
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: page.timelineSetupStep === 2
+                text: "服务器：" + timelineServerUrlField.text.trim()
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.textSecondaryColor
+                elide: Text.ElideMiddle
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: page.timelineSetupStep === 2
+                spacing: 6
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "年级"
+                    typography: Typography.Caption
+                }
+                ComboBox {
+                    id: timelineGradeCombo
+                    Layout.fillWidth: true
+                    model: page.timelineGrades
+                    displayText: currentIndex >= 0 ? currentText : "请选择年级"
+                    onActivated: page.selectTimelineGrade(index)
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: page.timelineSetupStep === 2 && page.timelineSelectedGrade.length > 0
+                spacing: 6
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "班级"
+                    typography: Typography.Caption
+                }
+                ComboBox {
+                    id: timelineClassCombo
+                    Layout.fillWidth: true
+                    model: page.timelineClassesForGrade()
+                    textRole: "class_format_name"
+                    displayText: currentIndex >= 0 ? currentText : "请选择班级"
+                    onActivated: page.selectTimelineClass(index)
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: page.timelineSetupError.length > 0
+                text: page.timelineSetupError
+                typography: Typography.Caption
+                color: Theme.currentTheme.colors.systemCriticalColor
+                wrapMode: Text.Wrap
+            }
+        }
+    }
+
 }

@@ -290,6 +290,56 @@ def _server_slot_times(server_slots, period_count):
     return pairs
 
 
+def default_lessons_from_timeline(server_timeline, max_week=20):
+    """Create synthetic lesson records named after each server class period."""
+    try:
+        max_week = max(1, int(max_week))
+    except (TypeError, ValueError):
+        max_week = 20
+    lessons = []
+    if not isinstance(server_timeline, dict):
+        return lessons
+    weeks = list(range(1, max_week + 1))
+    for day_value, raw_slots in server_timeline.items():
+        try:
+            day = int(day_value)
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= day <= 7 or not isinstance(raw_slots, (list, tuple)):
+            continue
+        ordered = []
+        for slot in raw_slots:
+            if not isinstance(slot, dict):
+                continue
+            pair = _slot_clock_pair(slot)
+            if pair:
+                ordered.append((slot, pair))
+        ordered.sort(key=lambda item: item[1])
+        has_explicit = any(_slot_period(slot) is not None for slot, _ in ordered)
+        inferred_period = 0
+        for slot, pair in ordered:
+            name = str(slot.get("name") or "").strip()
+            if not name or slot.get("excluded"):
+                continue
+            if has_explicit:
+                period = _slot_period(slot)
+                if period is None:
+                    continue
+            else:
+                if NON_CLASS_PATTERN.search(name):
+                    continue
+                inferred_period += 1
+                period = inferred_period
+            lessons.append({
+                "name": name,
+                "dayOfWeek": day,
+                "weeks": weeks,
+                "beginNumber": period,
+                "length": 1,
+            })
+    return lessons
+
+
 def _server_activity_slots(server_timeline):
     result = []
     if not isinstance(server_timeline, dict):

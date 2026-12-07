@@ -222,6 +222,7 @@ def parse_timeline_payload(payload):
         raise TimelineServerError("时间线接口返回格式异常")
     policy = (
         _policy_document_slots(data.get("document"))
+        or _policy_schedule_slots(data.get("schedulePolicy"))
         or _policy_schedule_slots(data.get("schedule"))
         or _policy_document_slots(data)
     )
@@ -286,6 +287,125 @@ def parse_timeline_payload(payload):
         if grouped:
             return grouped
     raise TimelineServerError("时间线接口未返回可识别的节次时间")
+
+
+def fetch_public_classes(url, detail=None):
+    address = str(url or "").strip().rstrip("/")
+    if not address:
+        raise TimelineServerError("请先设置时间线服务器地址")
+    if not address.lower().startswith(("http://", "https://")):
+        address = "http://" + address
+    endpoint = address + "/api/memos/public/classes"
+    try:
+        response = requests.get(endpoint, timeout=15)
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as error:
+        raise TimelineServerError(f"获取班级列表失败：{error}") from error
+    if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
+        raise TimelineServerError(str(payload.get("message") or "班级列表接口返回错误"))
+    data = payload.get("data") if isinstance(payload, dict) else None
+    classes = data.get("classes") if isinstance(data, dict) else None
+    if not isinstance(classes, list):
+        raise TimelineServerError("服务器返回的班级列表格式不正确")
+    if detail:
+        detail(f"Fetched {len(classes)} classes")
+    return classes
+
+
+def fetch_public_class_timeline(url, class_id, detail=None):
+    timeline, _ = fetch_public_class_data(url, class_id, detail)
+    return timeline
+
+
+def fetch_public_class_data(url, class_id, detail=None):
+    """Fetch a class's schedule and memo board from the public class endpoint."""
+    address = str(url or "").strip().rstrip("/")
+    if not address:
+        raise TimelineServerError("请先设置时间线服务器地址")
+    if not address.lower().startswith(("http://", "https://")):
+        address = "http://" + address
+    class_id = str(class_id or "").strip()
+    if not class_id or "/" in class_id or "\\" in class_id:
+        raise TimelineServerError("班级 ID 无效")
+    endpoint = f"{address}/api/memos/public/classes/{class_id}"
+    try:
+        response = requests.get(endpoint, timeout=15)
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as error:
+        raise TimelineServerError(f"获取班级作息失败：{error}") from error
+    if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
+        raise TimelineServerError(str(payload.get("message") or "班级作息接口返回错误"))
+    try:
+        grouped = parse_timeline_payload(payload)
+    except TimelineServerError:
+        grouped = {}
+    for day in grouped:
+        grouped[day].sort(key=lambda slot: slot["start"])
+    memos = _extract_public_memos(payload)
+    if detail:
+        detail(f"Fetched {sum(map(len, grouped.values()))} slots and {len(memos)} memos for class {class_id}")
+    return grouped, memos
+
+
+
+def _extract_public_memos(payload):
+    """Normalize memo records from the public class API's response envelopes."""
+    data = payload.get("data", payload) if isinstance(payload, dict) else payload
+    if isinstance(data, dict):
+        note = str(data.get("note") or data.get("announcement") or "").strip()
+        if not note and isinstance(data.get("memo"), str):
+            note = data["memo"].strip()
+    else:
+        note = ""
+
+    memos = []
+    if note:
+        memos.append({"subject": "\u73ed\u7ea7\u63d0\u9192", "content": note})
+
+    memo_keys = ("memos", "memoList", "memo_list", "memoData", "memo", "notes", "items", "list")
+    containers = [data]
+    if data is not payload:
+        containers.append(payload)
+    records = None
+    for container in containers:
+        if isinstance(container, list):
+            records = container
+            break
+        if not isinstance(container, dict):
+            continue
+        for key in memo_keys:
+            value = container.get(key)
+            if isinstance(value, list):
+                records = value
+                break
+            if isinstance(value, dict):
+                nested = next((value.get(k) for k in memo_keys if isinstance(value.get(k), list)), None)
+                if nested is not None:
+                    records = nested
+                    break
+                # Some API versions return a single memo object rather than an array.
+                if any(k in value for k in ("content", "memo", "text", "description")):
+                    records = [value]
+                    break
+        if records is not None:
+            break
+
+    for item in records or []:
+        if not isinstance(item, dict):
+            continue
+        raw_subject = item.get("subject") or item.get("title") or item.get("course") or item.get("name")
+        if isinstance(raw_subject, dict):
+            raw_subject = raw_subject.get("name") or raw_subject.get("title")
+        subject = str(raw_subject or "\u5907\u5fd8\u5f55").strip()
+        content = str(
+            item.get("content") or item.get("memo") or item.get("text")
+            or item.get("description") or item.get("remark") or ""
+        ).strip()
+        if content:
+            memos.append({"subject": subject, "content": content})
+    return memos
 
 
 def fetch_timeline(url, token="", detail=None):

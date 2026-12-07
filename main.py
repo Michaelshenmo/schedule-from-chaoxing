@@ -27,9 +27,8 @@ from chaoxing_sync.credentials import protect_account, unprotect_account
 from chaoxing_sync.filters import split_names
 from chaoxing_sync.mappings import dump_rules, normalize_rules
 from chaoxing_sync.schedule_builder import build_schedule
-from chaoxing_sync.admin_device import fetch_admin_timeline
-from chaoxing_sync.timeline_server import fetch_timeline
-from chaoxing_sync.xlsx_timetable import build_xlsx_schedule, parse_timetable_xlsx
+from chaoxing_sync.timeline_server import fetch_public_classes, fetch_public_class_data
+from chaoxing_sync.xlsx_timetable import build_xlsx_schedule, default_lessons_from_timeline, parse_timetable_xlsx
 
 
 ACTIVE_THREADS = set()
@@ -96,10 +95,10 @@ CONFIG_ITEMS = [
         "kind": "str",
     },
     {
-        "key": "device_sn",
-        "label": "设备 SN",
+        "key": "timeline_class_id",
+        "label": "时间线班级",
         "group": "时间线",
-        "description": "学校提供的设备 SN",
+        "description": "时间线服务器中的班级 ID",
         "default": "",
         "kind": "str",
     },
@@ -190,6 +189,8 @@ class PluginConfig(ConfigBaseModel):
     timetable_file: str = ""
     timetable_url: str = ""
     timeline_server_url: str = ""
+    timeline_class_id: str = ""
+    timeline_memos_json: str = "[]"
     device_sn: str = ""
     exclude_courses: str = ""
     exclude_timeline: str = ""
@@ -236,6 +237,7 @@ class AccountCheckThread(QThread):
 class SyncThread(QThread):
     succeeded = Signal(object, str)
     failed = Signal(str, str)
+    memosUpdated = Signal(object)
 
     def __init__(
         self,
@@ -246,12 +248,13 @@ class SyncThread(QThread):
         timetable_file: str = "",
         timetable_url: str = "",
         timeline_server_url: str = "",
-        device_sn: str = "",
+        timeline_class_id: str = "",
         exclude_courses: str = "",
         exclude_timeline: str = "",
         break_limit_minutes: int = 45,
         existing_schedule=None,
         mappings: str = "",
+        max_week: int = 20,
     ):
         super().__init__()
         self._encrypted_account = encrypted_account
@@ -261,12 +264,13 @@ class SyncThread(QThread):
         self._timetable_file = timetable_file
         self._timetable_url = timetable_url
         self._timeline_server_url = timeline_server_url
-        self._device_sn = device_sn
+        self._timeline_class_id = timeline_class_id
         self._exclude_courses = exclude_courses
         self._exclude_timeline = exclude_timeline
         self._break_limit_minutes = break_limit_minutes
         self._existing_schedule = existing_schedule or {}
         self._mappings = mappings
+        self._max_week = max(1, int(max_week or 20))
         self.details = []
 
     def _detail(self, message: str):
@@ -315,29 +319,30 @@ class SyncThread(QThread):
             self._detail(f"日程映射：{mapping_count} 条")
         self._detail(f"课间上限：{'不限制' if self._break_limit_minutes < 0 else str(self._break_limit_minutes) + ' 分钟'}")
         try:
-            if not self._sync_timeline:
-                self._detail("同步时间线已关闭，跳过时间线获取")
-            elif admin_configured:
-                self._detail(f"时间线服务器：{self._timeline_server_url}")
-                if self._device_sn:
-                    sn = self._device_sn
-                    self._detail(f"设备 SN：{sn[:2]}***{sn[-2:] if len(sn) > 4 else ''}")
+            if admin_configured and self._timeline_class_id:
+                self._detail(f"Timeline server: {self._timeline_server_url}")
                 try:
-                    if self._device_sn:
-                        admin_timeline = fetch_admin_timeline(
-                            self._timeline_server_url,
-                            self._device_sn,
-                            self._detail,
-                        )
-                    else:
-                        admin_timeline = fetch_timeline(self._timeline_server_url, detail=self._detail)
-                    self._detail(f"时间线获取成功：{sum(len(v) for v in admin_timeline.values())} 个节次")
+                    admin_timeline, memos = fetch_public_class_data(
+                        self._timeline_server_url, self._timeline_class_id, self._detail
+                    )
+                    self.memosUpdated.emit((self._timeline_server_url, self._timeline_class_id, memos))
+                    if self._sync_timeline:
+                        self._detail(f"Timeline fetched: {sum(len(v) for v in admin_timeline.values())} slots")
                 except Exception as error:
-                    timeline_error = str(error)
-                    self._detail(f"时间线获取失败：{error}")
-                    logger.warning(f"Timeline server request failed: {error}")
+                    if self._sync_timeline:
+                        timeline_error = str(error)
+                        self._detail(f"Timeline fetch failed: {error}")
+                    else:
+                        self._detail(f"Memo fetch failed: {error}")
+                    logger.warning(f"Timeline server class data request failed: {error}")
+            elif self._sync_timeline:
+                if admin_configured:
+                    timeline_error = "Please select a class in timeline server settings first"
+                    self._detail(timeline_error)
+                else:
+                    self._detail("Timeline server is not configured")
             else:
-                self._detail("未设置时间线服务器")
+                self._detail("Timeline sync is disabled")
             if self._sync_timeline and admin_configured and not admin_timeline and not timeline_error:
                 timeline_error = "时间线服务器未返回可用节次"
                 self._detail(timeline_error)
@@ -375,6 +380,41 @@ class SyncThread(QThread):
                         info.get("entry_count", 0),
                     )
                 )
+                self.succeeded.emit((schedule, info), self._reason)
+                return
+            server_only_mode = bool(
+                admin_configured
+                and not self._encrypted_account
+                and not self._timetable_file
+                and not self._timetable_url
+                and self._sync_timeline
+            )
+            if server_only_mode:
+                if timeline_error or not admin_timeline:
+                    raise RuntimeError(timeline_error or "时间线服务器没有返回可用作息")
+                default_lessons = default_lessons_from_timeline(admin_timeline, self._max_week)
+                if not default_lessons:
+                    raise RuntimeError("时间线服务器作息中没有可用的默认节次名称")
+                schedule, info = build_schedule(
+                    {
+                        "curriculum": {},
+                        "courses": [],
+                        "lessons": default_lessons,
+                        "max_week": self._max_week,
+                    },
+                    self._sync_courses,
+                    self._sync_timeline,
+                    admin_timeline,
+                    exclude_courses=self._exclude_courses,
+                    exclude_timeline=self._exclude_timeline,
+                    break_limit_minutes=self._break_limit_minutes,
+                    mappings=self._mappings,
+                )
+                info["timeline_source"] = "server"
+                info["timeline_only_defaults"] = True
+                info["synced_at"] = datetime.now().isoformat(timespec="seconds")
+                self._detail(f"使用时间线服务器默认名称生成 {info.get('course_count', 0)} 个课程")
+                info["details"] = self.details_text
                 self.succeeded.emit((schedule, info), self._reason)
                 return
             username, password = unprotect_account(self._encrypted_account)
@@ -510,6 +550,8 @@ def _sanitize_schedule_name(name: str) -> str:
 
 class Plugin(CW2Plugin):
     configChanged = Signal()
+    memoDataChanged = Signal()
+    widgetModeChanged = Signal()
     statusChanged = Signal()
     statusDetailsChanged = Signal()
     syncStateChanged = Signal()
@@ -539,10 +581,26 @@ class Plugin(CW2Plugin):
         self._account_error = False
         self._current_interval = 0
         self._show_timetable_export = DEFAULT_SHOW_TIMETABLE_EXPORT
+        self._memo_items = []
+        self._mini_mode = False
+        self._widget_mode_timer = None
 
     def on_load(self):
         super().on_load()
         self.api.config.register_plugin_model(self.pid, self.config)
+        self._load_memo_cache()
+        self.api.widgets.register(
+            widget_id="com.msyark.chaoxingsync.memos",
+            name="\u73ed\u7ea7\u5907\u5fd8\u5f55",
+            qml_path="qml/memos.qml",
+            backend_obj=self,
+            settings_qml="qml/memos_settings.qml",
+            default_settings={"font_size": 20, "switch_interval": 5},
+        )
+        self._refresh_widget_mode()
+        self._widget_mode_timer = QTimer(self)
+        self._widget_mode_timer.timeout.connect(self._refresh_widget_mode)
+        self._widget_mode_timer.start(1000)
         self._show_timetable_export = self._load_show_timetable_export()
         self._migrate_exclusions_to_mappings()
         if self.credentialsConfigured:
@@ -552,8 +610,9 @@ class Plugin(CW2Plugin):
             self.pid,
             "超星学习通",
             icon=icon if icon.exists() else None,
-            use_system_notify=False,
+            use_system_notify=True,
         )
+        self._set_default_notification_delivery()
         self.api.ui.register_settings_page(
             "qml/settings.qml",
             title="学习通课表同步",
@@ -575,10 +634,27 @@ class Plugin(CW2Plugin):
         QTimer.singleShot(3000, self._startup_sync)
         logger.info("Chaoxing schedule plugin loaded")
 
+    def _set_default_notification_delivery(self):
+        """Prefer system notifications for new CW providers without overriding user choices."""
+        try:
+            manager = self._provider.manager
+            provider_configs = manager.configs.notifications.providers
+            if self.pid in provider_configs:
+                return
+            provider_config = self._provider.get_config()
+            provider_config.use_system_notify = True
+            provider_config.use_app_notify = False
+            provider_configs[self.pid] = provider_config
+            manager.configs.save()
+        except Exception as error:
+            logger.warning(f"Could not set default notification delivery: {error}")
+
     def on_unload(self):
         self._closing = True
         if self._timer is not None:
             self._timer.stop()
+        if self._widget_mode_timer is not None:
+            self._widget_mode_timer.stop()
         for worker in (self._sync_thread, self._account_thread, self._import_check_thread):
             if worker is not None and worker.isRunning():
                 worker.wait(1500)
@@ -613,7 +689,12 @@ class Plugin(CW2Plugin):
             or bool(str(self.config.timetable_file or "").strip())
             or bool(str(self.config.timetable_url or "").strip())
         )
-        return source_ready and (self.config.sync_courses or self.config.sync_timeline)
+        timeline_source_ready = (
+            bool(str(self.config.timeline_server_url or "").strip())
+            and bool(str(self.config.timeline_class_id or "").strip())
+            and bool(self.config.sync_timeline)
+        )
+        return (source_ready or timeline_source_ready) and (self.config.sync_courses or self.config.sync_timeline)
 
     @Property(int, notify=configChanged)
     def intervalMinutes(self) -> int:
@@ -640,8 +721,56 @@ class Plugin(CW2Plugin):
         return str(self.config.timeline_server_url or "")
 
     @Property(str, notify=configChanged)
-    def deviceSn(self) -> str:
-        return str(self.config.device_sn or "")
+    def timelineClassId(self) -> str:
+        return str(self.config.timeline_class_id or "")
+
+    @Property(str, notify=memoDataChanged)
+    def memoDataJson(self) -> str:
+        return str(self.config.timeline_memos_json or "[]")
+
+    @Property(bool, notify=widgetModeChanged)
+    def miniMode(self) -> bool:
+        return self._mini_mode
+
+    @Slot()
+    def _refresh_widget_mode(self):
+        try:
+            mini_mode = bool(self.api.globalconfig.configs.preferences.mini_mode)
+        except Exception:
+            mini_mode = False
+        if mini_mode != self._mini_mode:
+            self._mini_mode = mini_mode
+            self.widgetModeChanged.emit()
+
+    def _load_memo_cache(self):
+        try:
+            parsed = json.loads(str(self.config.timeline_memos_json or "[]"))
+            self._memo_items = parsed if isinstance(parsed, list) else []
+        except (TypeError, ValueError):
+            self._memo_items = []
+            self.config.timeline_memos_json = "[]"
+
+    @Slot(object)
+    def _on_memos_updated(self, payload):
+        if not isinstance(payload, (list, tuple)) or len(payload) != 3:
+            return
+        source_url, class_id, memos = payload
+        if str(source_url) != str(self.config.timeline_server_url or ""):
+            return
+        if str(class_id) != str(self.config.timeline_class_id or ""):
+            return
+        normalized = []
+        for item in memos if isinstance(memos, list) else []:
+            if not isinstance(item, dict):
+                continue
+            subject = str(item.get("subject") or "\u5907\u5fd8\u5f55").strip()
+            content = str(item.get("content") or "").strip()
+            if content:
+                normalized.append({"subject": subject, "content": content})
+        self._memo_items = normalized
+        self.config.timeline_memos_json = json.dumps(normalized, ensure_ascii=False)
+        self._save_config()
+        self.memoDataChanged.emit()
 
     @Property(str, notify=configChanged)
     def excludeCourses(self) -> str:
@@ -902,11 +1031,34 @@ class Plugin(CW2Plugin):
             else "已清除时间线服务器地址"
         )
 
-    @Slot(str)
-    def setDeviceSn(self, sn: str):
-        self.config.device_sn = str(sn or "").strip()
+    @Slot(str, result=str)
+    def fetchTimelineClasses(self, url: str) -> str:
+        try:
+            classes = fetch_public_classes(str(url or "").strip())
+            return json.dumps({"classes": classes}, ensure_ascii=False)
+        except Exception as error:
+            return json.dumps({"error": str(error)}, ensure_ascii=False)
+
+    @Slot(str, str, result=str)
+    def setTimelineSelection(self, url: str, class_id: str) -> str:
+        address = str(url or "").strip().rstrip("/")
+        selected_id = str(class_id or "").strip()
+        if not address or not selected_id:
+            return "请填写服务器地址并选择班级"
+        changed_class = selected_id != str(self.config.timeline_class_id or "") or address != str(self.config.timeline_server_url or "")
+        self.config.timeline_server_url = address
+        self.config.timeline_class_id = selected_id
+        if changed_class:
+            self.config.timeline_memos_json = "[]"
+            self._memo_items = []
+            self.memoDataChanged.emit()
         self._save_config()
         self.configChanged.emit()
+        self._apply_config()
+        if changed_class:
+            QTimer.singleShot(0, lambda: self._start_sync("scheduled"))
+        self._set_status("时间线服务器和班级已保存")
+        return "时间线服务器和班级已保存"
 
     @Slot(str)
     def setExcludeCourses(self, value: str):
@@ -1454,10 +1606,20 @@ class Plugin(CW2Plugin):
         return "自动同步已开启"
 
     def _refresh_default_status(self):
-        if not self.credentialsConfigured:
-            self._set_status("请先设置超星学习通账号")
+        source_ready = (
+            self.credentialsConfigured
+            or bool(str(self.config.timetable_file or "").strip())
+            or bool(str(self.config.timetable_url or "").strip())
+        )
+        timeline_source_ready = (
+            bool(str(self.config.timeline_server_url or "").strip())
+            and bool(str(self.config.timeline_class_id or "").strip())
+            and bool(self.config.sync_timeline)
+        )
+        if not source_ready and not timeline_source_ready:
+            self._set_status("请先设置学习通账号、课表文件/下载地址，或配置时间线服务器和班级")
         elif not (self.config.sync_courses or self.config.sync_timeline):
-            self._set_status("已配置账号，但同步课程与时间线均已关闭")
+            self._set_status("课表数据源已配置，但同步课程与时间线均已关闭")
         elif self.intervalMinutes < 1:
             self._set_status("定时同步已关闭，仅保留启动同步和手动同步")
         else:
@@ -1495,10 +1657,15 @@ class Plugin(CW2Plugin):
             return
         timetable_file = str(self.config.timetable_file or "").strip()
         timetable_url = str(self.config.timetable_url or "").strip()
-        if not timetable_file and not timetable_url and not self.credentialsConfigured:
-            self._set_status("请先设置超星学习通账号、课表文件或课表下载地址")
+        timeline_only_ready = (
+            bool(str(self.config.timeline_server_url or "").strip())
+            and bool(str(self.config.timeline_class_id or "").strip())
+            and bool(self.config.sync_timeline)
+        )
+        if not timetable_file and not timetable_url and not self.credentialsConfigured and not timeline_only_ready:
+            self._set_status("请先设置学习通账号、课表文件/下载地址，或配置时间线服务器和班级")
             if manual:
-                self._notify("manual", NotificationLevel.WARNING, "超星学习通", "请先设置账号、课表文件或下载地址")
+                self._notify("manual", NotificationLevel.WARNING, "课表同步", "请先配置一个可用的课表数据源")
             return
         if not (self.config.sync_courses or self.config.sync_timeline):
             self._set_status("同步课程与时间线均已关闭，自动同步已停止")
@@ -1522,15 +1689,17 @@ class Plugin(CW2Plugin):
             timetable_file,
             timetable_url,
             str(self.config.timeline_server_url or "").strip(),
-            str(self.config.device_sn or "").strip(),
+            str(self.config.timeline_class_id or "").strip(),
             str(self.config.exclude_courses or ""),
             str(self.config.exclude_timeline or ""),
             int(self.config.break_limit_minutes),
             existing_schedule,
             str(self.config.schedule_mappings or ""),
+            int(self.config.schedule_max_week),
         )
         thread.succeeded.connect(self._on_sync_success)
         thread.failed.connect(self._on_sync_failed)
+        thread.memosUpdated.connect(self._on_memos_updated)
         thread.finished.connect(lambda: ACTIVE_THREADS.discard(thread))
         ACTIVE_THREADS.add(thread)
         self._sync_thread = thread
@@ -1567,11 +1736,14 @@ class Plugin(CW2Plugin):
         if self._closing:
             return
         schedule, info = result
-        detail = (
-            f"课程列表 {info.get('course_list_count', 0)} 条，"
-            f"课表记录 {info.get('lesson_count', 0)} 条，"
-            f"{info.get('time_slot_count', 0)} 个节次时间"
-        )
+        if info.get("timeline_only_defaults"):
+            detail = f"时间线服务器默认节次 {info.get('course_count', 0)} 门，生成 {info.get('entry_count', 0)} 个时段"
+        else:
+            detail = (
+                f"课程列表 {info.get('course_list_count', 0)} 条，"
+                f"课表记录 {info.get('lesson_count', 0)} 条，"
+                f"{info.get('time_slot_count', 0)} 个节次时间"
+            )
         failed_weeks = info.get("failed_weeks") or []
         if failed_weeks:
             detail += f"，{len(failed_weeks)} 个周次请求失败"
@@ -1629,7 +1801,7 @@ class Plugin(CW2Plugin):
         if requested_courses and not has_courses:
             message += "；未获取到课程列表"
         source_label = {
-            "server": "晋元学生平板终端集控系统",
+            "server": "时间线服务器",
             "course": "超星课程接口",
             "target": "目标课表",
             "fallback": "内置节次时间",
