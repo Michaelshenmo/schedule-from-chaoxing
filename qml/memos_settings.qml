@@ -16,9 +16,9 @@ SettingsLayout {
             id: fontSizeControl
             from: 14
             to: 36
-            value: 20
+            value: 17
 
-            Component.onCompleted: value = Number(settings.font_size) || 20
+            Component.onCompleted: value = Number(settings.font_size) || 17
             onValueModified: settings.font_size = value
         }
     }

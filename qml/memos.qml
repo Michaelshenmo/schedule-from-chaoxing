@@ -10,7 +10,7 @@ ThemeComponents.Widget {
     property var memoItems: []
     property var memoRows: []
     property int currentRowIndex: 0
-    property int memoFontSize: settings && settings.font_size ? Number(settings.font_size) : 20
+    property int memoFontSize: settings && settings.font_size ? Number(settings.font_size) : 17
     property int switchInterval: settings && settings.switch_interval ? Number(settings.switch_interval) : 5
     property string lastClassToken: ""
 
@@ -21,7 +21,7 @@ ThemeComponents.Widget {
 
     onBackendChanged: reloadMemos()
     onSettingsChanged: {
-        memoFontSize = settings && settings.font_size ? Number(settings.font_size) : 20
+        memoFontSize = settings && settings.font_size ? Number(settings.font_size) : 17
         switchInterval = settings && settings.switch_interval ? Number(settings.switch_interval) : 5
     }
     onExpandedChanged: {
@@ -32,8 +32,13 @@ ThemeComponents.Widget {
         else
             prepareCurrentMemo()
     }
+    onHasMemosChanged: {
+        if (!hasMemos)
+            expanded = false
+    }
 
-    readonly property var currentMemo: memoRows.length > 0
+    readonly property bool hasMemos: memoRows.length > 0
+    readonly property var currentMemo: hasMemos
         ? memoRows[currentRowIndex % memoRows.length]
         : null
     readonly property var subjects: AppCentral.scheduleRuntime.subjects || []
@@ -165,6 +170,7 @@ ThemeComponents.Widget {
             flat: true
             width: 30
             height: 30
+            visible: root.hasMemos
             Accessible.name: root.expanded ? "\u6298\u53e0\u5907\u5fd8\u5f55" : "\u5c55\u5f00\u5907\u5fd8\u5f55"
             background: Rectangle {
                 radius: width / 2
@@ -210,6 +216,7 @@ ThemeComponents.Widget {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             spacing: 9
+            height: root.compactMode ? 24 : 28
             visible: !root.expanded
 
             Rectangle {
@@ -253,7 +260,7 @@ ThemeComponents.Widget {
                     text: root.currentMemo
                         ? root.currentMemo.content
                         : (root.backend && root.backend.timelineClassId
-                            ? "\u6682\u65e0\u5907\u5fd8\u5f55"
+                            ? "\u6682\u65e0\u5907\u5fd8\u5f55 (｡･ω･｡)"
                             : "\u8bf7\u5148\u8bbe\u7f6e\u65f6\u95f4\u7ebf\u670d\u52a1\u5668\u548c\u73ed\u7ea7")
                     wrapMode: Text.NoWrap
                 }
@@ -311,7 +318,7 @@ ThemeComponents.Widget {
             ThemeComponents.Text {
                 visible: root.memoItems.length === 0
                 text: root.backend && root.backend.timelineClassId
-                    ? "\u6682\u65e0\u5907\u5fd8\u5f55"
+                    ? "\u6682\u65e0\u5907\u5fd8\u5f55 (｡･ω･｡)"
                     : "\u8bf7\u5148\u8bbe\u7f6e\u65f6\u95f4\u7ebf\u670d\u52a1\u5668\u548c\u73ed\u7ea7"
                 font.pixelSize: root.memoFontSize
             }

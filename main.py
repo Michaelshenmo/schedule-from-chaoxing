@@ -595,7 +595,7 @@ class Plugin(CW2Plugin):
             qml_path="qml/memos.qml",
             backend_obj=self,
             settings_qml="qml/memos_settings.qml",
-            default_settings={"font_size": 20, "switch_interval": 5},
+            default_settings={"font_size": 17, "switch_interval": 5},
         )
         self._refresh_widget_mode()
         self._widget_mode_timer = QTimer(self)
