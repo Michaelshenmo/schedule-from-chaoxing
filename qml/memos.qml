@@ -32,12 +32,14 @@ ThemeComponents.Widget {
         else
             prepareCurrentMemo()
     }
-    onHasMemosChanged: {
-        if (!hasMemos)
+    onCanExpandChanged: {
+        if (!canExpand)
             expanded = false
     }
 
-    readonly property bool hasMemos: memoRows.length > 0
+    readonly property bool hasClass: root.backend ? Boolean(root.backend.timelineClassId) : false
+    readonly property bool hasMemos: hasClass && memoRows.length > 0
+    readonly property bool canExpand: hasClass && hasMemos
     readonly property var currentMemo: hasMemos
         ? memoRows[currentRowIndex % memoRows.length]
         : null
@@ -170,7 +172,7 @@ ThemeComponents.Widget {
             flat: true
             width: 30
             height: 30
-            visible: root.hasMemos
+            visible: root.canExpand
             Accessible.name: root.expanded ? "\u6298\u53e0\u5907\u5fd8\u5f55" : "\u5c55\u5f00\u5907\u5fd8\u5f55"
             background: Rectangle {
                 radius: width / 2
@@ -259,7 +261,7 @@ ThemeComponents.Widget {
                     font.pixelSize: root.memoFontSize
                     text: root.currentMemo
                         ? root.currentMemo.content
-                        : (root.backend && root.backend.timelineClassId
+                        : (root.hasClass
                             ? "\u6682\u65e0\u5907\u5fd8\u5f55 (｡･ω･｡)"
                             : "\u8bf7\u5148\u8bbe\u7f6e\u65f6\u95f4\u7ebf\u670d\u52a1\u5668\u548c\u73ed\u7ea7")
                     wrapMode: Text.NoWrap
@@ -274,7 +276,7 @@ ThemeComponents.Widget {
             anchors.right: expandButton.left
             anchors.rightMargin: 8
             spacing: 8
-            visible: root.expanded
+            visible: root.expanded && root.canExpand
 
             Repeater {
                 model: root.memoItems
@@ -317,7 +319,7 @@ ThemeComponents.Widget {
 
             ThemeComponents.Text {
                 visible: root.memoItems.length === 0
-                text: root.backend && root.backend.timelineClassId
+                text: root.hasClass
                     ? "\u6682\u65e0\u5907\u5fd8\u5f55 (｡･ω･｡)"
                     : "\u8bf7\u5148\u8bbe\u7f6e\u65f6\u95f4\u7ebf\u670d\u52a1\u5668\u548c\u73ed\u7ea7"
                 font.pixelSize: root.memoFontSize
